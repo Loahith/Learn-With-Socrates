@@ -50,6 +50,27 @@ def _verify_otp_record(collection, email, otp, mark_used=False):
     return record, None
 
 
+def _send_otp_response(email, otp, user_name, purpose, success_message, extra_dev=None):
+    """Send an OTP email and build the JSON response without exposing OTPs in production."""
+    if not is_smtp_configured() and not current_app.debug:
+        return error("Email service is not configured on the server. Please contact support.", 503)
+
+    sent, _ = send_otp_email(email, otp, user_name=user_name, purpose=purpose)
+    if is_smtp_configured() and not sent:
+        return error("Failed to send verification email. Please try again later.", 500)
+
+    resp = {
+        "message": success_message,
+        "email_sent": sent,
+    }
+    if current_app.debug and not is_smtp_configured():
+        resp["dev_otp"] = otp
+        if extra_dev:
+            resp.update(extra_dev)
+        current_app.logger.info("DEV OTP (%s) for %s: %s", purpose, email, otp)
+    return jsonify(resp)
+
+
 @bp.post("/register/send-otp")
 @limiter.limit("10 per hour")
 def register_send_otp():
@@ -70,18 +91,13 @@ def register_send_otp():
         return error("An account with this email already exists.", 409)
 
     otp = _issue_otp("registration_otps", email)
-    sent, _ = send_otp_email(email, otp, user_name=name or None, purpose="register")
-    if is_smtp_configured() and not sent:
-        return error("Failed to send verification email. Please check your email address and try again.", 500)
-
-    resp = {
-        "message": "A 6-digit verification code has been sent to your email.",
-        "email_sent": sent,
-    }
-    if not is_smtp_configured():
-        resp["dev_otp"] = otp
-        current_app.logger.info("REGISTRATION OTP for %s: %s", email, otp)
-    return jsonify(resp)
+    return _send_otp_response(
+        email,
+        otp,
+        name or None,
+        purpose="register",
+        success_message="A 6-digit verification code has been sent to your email.",
+    )
 
 
 @bp.post("/register")
@@ -169,21 +185,15 @@ def forgot_password():
     base_url = cors_origin[0] if isinstance(cors_origin, list) and cors_origin and cors_origin[0] != "*" else "http://localhost:5173"
     link = f"{base_url}/reset-password?token={raw}&email={email}"
 
-    sent, _ = send_otp_email(email, otp, user.get("name"), purpose="password_reset")
-    if is_smtp_configured() and not sent:
-        return error("Failed to send OTP email. Please try again later.", 500)
-
-    resp = {
-        "message": "A 6-digit OTP code has been sent to your email.",
-        "email_sent": sent,
-    }
-
-    # Only expose dev_otp when SMTP is not configured (local dev fallback)
-    if not is_smtp_configured():
-        resp["dev_otp"] = otp
-        resp["dev_reset_link"] = link
-        current_app.logger.info("PASSWORD RESET OTP for %s: %s (link: %s)", email, otp, link)
-    return jsonify(resp)
+    sent_resp = _send_otp_response(
+        email,
+        otp,
+        user.get("name"),
+        purpose="password_reset",
+        success_message="A 6-digit OTP code has been sent to your email.",
+        extra_dev={"dev_reset_link": link},
+    )
+    return sent_resp
 
 
 @bp.post("/verify-otp")

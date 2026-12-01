@@ -127,15 +127,33 @@ def run_tests():
     assert new_login.status_code == 200 and "token" in new_login.json
     print("✓ Test 11: Password reset, replay protection, and login verified")
 
-    # 12. Cleanup test data
+    # 12. Production mode without SMTP must never leak dev_otp
+    prev_debug = app.debug
+    app.debug = False
+    try:
+        prod_send = client.post("/api/auth/register/send-otp", json={
+            "name": "Prod Test",
+            "email": f"prod_{secrets.token_hex(4)}@example.com",
+            "password": old_pw,
+        })
+        assert prod_send.status_code == 503, f"Expected 503 when SMTP unconfigured in prod, got {prod_send.status_code}"
+        assert "dev_otp" not in (prod_send.json or {})
+        prod_forgot = client.post("/api/auth/forgot-password", json={"email": test_email})
+        assert prod_forgot.status_code == 503, f"Expected 503 when SMTP unconfigured in prod, got {prod_forgot.status_code}"
+        assert "dev_otp" not in (prod_forgot.json or {})
+        print("✓ Test 12: Production mode without SMTP returns 503 and never exposes dev_otp")
+    finally:
+        app.debug = prev_debug
+
+    # 13. Cleanup test data
     col("users").delete_one({"email": test_email})
     col("registration_otps").delete_many({"email": test_email})
     col("password_reset_otps").delete_many({"email": test_email})
     col("password_reset_tokens").delete_many({"user_id": otp_doc["user_id"]})
-    print(f"✓ Test 12: Cleaned up test data for {test_email}")
+    print(f"✓ Test 13: Cleaned up test data for {test_email}")
 
     print("========================================")
-    print("ALL 12 TESTS PASSED SUCCESSFULLY!")
+    print("ALL 13 TESTS PASSED SUCCESSFULLY!")
     print("========================================")
 
 
