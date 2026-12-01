@@ -148,7 +148,7 @@ def run_tests():
     finally:
         app.debug = prev_debug
 
-    # 13. Mocked Brevo HTTPS API email delivery check
+    # 13. Mocked Brevo & Webhook HTTPS API email delivery check
     from unittest.mock import patch, MagicMock
     app.config["BREVO_API_KEY"] = "xkeysib-test-mock-key"
     try:
@@ -159,9 +159,30 @@ def run_tests():
             assert brevo_res.json.get("email_sent") is True
             assert "dev_otp" not in brevo_res.json
             assert mock_post.called and "api.brevo.com" in mock_post.call_args[0][0]
-            print("✓ Test 13: HTTPS Brevo API email delivery verified (port 443, no dev_otp)")
+            print("✓ Test 13a: HTTPS Brevo API email delivery verified (port 443, no dev_otp)")
     finally:
         app.config["BREVO_API_KEY"] = ""
+
+    app.config["EMAIL_WEBHOOK_URL"] = "https://script.google.com/macros/s/mock/exec"
+    app.config["EMAIL_WEBHOOK_SECRET"] = "mock-secret"
+    try:
+        with patch("app.services.email.requests.post") as mock_post:
+            ok_resp = MagicMock(status_code=200, headers={"Content-Type": "application/json"}, text='{"ok":true}')
+            ok_resp.json.return_value = {"ok": True}
+            mock_post.return_value = ok_resp
+            wh_res = client.post("/api/auth/forgot-password", json={"email": test_email})
+            assert wh_res.status_code == 200 and wh_res.json.get("email_sent") is True
+            assert mock_post.call_args[1]["json"]["secret"] == "mock-secret"
+
+            bad_resp = MagicMock(status_code=200, headers={"Content-Type": "application/json"}, text='{"ok":false,"error":"Unauthorized"}')
+            bad_resp.json.return_value = {"ok": False, "error": "Unauthorized"}
+            mock_post.return_value = bad_resp
+            wh_fail = client.post("/api/auth/forgot-password", json={"email": test_email})
+            assert wh_fail.status_code == 500
+            print("✓ Test 13b: Google Apps Script Webhook email delivery & error detection verified")
+    finally:
+        app.config["EMAIL_WEBHOOK_URL"] = ""
+        app.config["EMAIL_WEBHOOK_SECRET"] = ""
 
     # 14. Cleanup test data
     col("users").delete_one({"email": test_email})

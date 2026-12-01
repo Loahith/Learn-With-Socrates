@@ -206,6 +206,13 @@ def _send_via_webhook(webhook_url, secret, to_email, subject, html_content, text
     resp = requests.post(webhook_url, json=payload, timeout=15)
     if resp.status_code >= 400:
         raise RuntimeError(f"Email webhook {resp.status_code}: {resp.text[:200]}")
+    ct = (resp.headers.get("Content-Type") or "").lower()
+    if "application/json" in ct:
+        data = resp.json()
+        if data.get("ok") is False:
+            raise RuntimeError(f"Email webhook error: {data.get('error', 'unknown error')}")
+    elif "text/html" in ct:
+        raise RuntimeError("Email webhook returned HTML instead of JSON/OK (ensure Google Apps Script access is set to Anyone).")
 
 
 def _send_via_smtp(to_email, subject, html_content, text_content):
