@@ -1,29 +1,53 @@
 """Email service for Learn with Socrates.
-Supports SMTP with STARTTLS and SSL (e.g. Gmail, Outlook, Amazon SES, Brevo, custom SMTP).
-Gracefully falls back to console logging when SMTP credentials are not configured.
+Supports HTTPS Email APIs (Brevo, Resend, or Google Apps Script webhook over port 443 —
+required on Render Free Tier where SMTP ports 25/465/587 are blocked) as well as SMTP
+with STARTTLS/SSL for local development or paid hosting.
 """
 import logging
+import re
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+
+import requests
 from flask import current_app
 
 log = logging.getLogger("learn_with_socrates.email")
 
 
+def is_email_configured():
+    cfg = current_app.config
+    return bool(
+        (cfg.get("BREVO_API_KEY") or "").strip()
+        or (cfg.get("RESEND_API_KEY") or "").strip()
+        or (cfg.get("EMAIL_WEBHOOK_URL") or "").strip()
+        or (cfg.get("MAIL_SERVER") or "").strip()
+    )
+
+
 def is_smtp_configured():
-    server = current_app.config.get("MAIL_SERVER") or ""
-    return bool(server.strip())
+    return is_email_configured()
+
+
+def _sender_parts():
+    raw = (
+        current_app.config.get("MAIL_DEFAULT_SENDER")
+        or current_app.config.get("MAIL_USERNAME")
+        or ""
+    ).strip()
+    m = re.match(r"^(.*?)\s*<([^>]+)>$", raw)
+    if m:
+        name = m.group(1).strip() or "Learn with Socrates"
+        email = m.group(2).strip()
+        return name, email
+    if raw and "@" in raw:
+        return "Learn with Socrates", raw
+    return "Learn with Socrates", "no-reply@learnwithsocrates.com"
 
 
 def get_default_sender():
-    sender = current_app.config.get("MAIL_DEFAULT_SENDER") or ""
-    if sender.strip():
-        return sender.strip()
-    user = current_app.config.get("MAIL_USERNAME") or ""
-    if user.strip():
-        return f"Learn with Socrates <{user.strip()}>"
-    return "Learn with Socrates <no-reply@learnwithsocrates.com>"
+    name, email = _sender_parts()
+    return f"{name} <{email}>"
 
 
 _OTP_COPY = {
@@ -135,8 +159,87 @@ Learn Smarter. Think Deeper.
 """
 
 
+def _send_via_brevo(api_key, to_email, subject, html_content, text_content):
+    sender_name, sender_email = _sender_parts()
+    resp = requests.post(
+        "https://api.brevo.com/v3/smtp/email",
+        headers={"api-key": api_key, "Content-Type": "application/json", "Accept": "application/json"},
+        json={
+            "sender": {"name": sender_name, "email": sender_email},
+            "to": [{"email": to_email}],
+            "subject": subject,
+            "htmlContent": html_content,
+            "textContent": text_content,
+        },
+        timeout=10,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Brevo API {resp.status_code}: {resp.text[:200]}")
+
+
+def _send_via_resend(api_key, to_email, subject, html_content, text_content):
+    resp = requests.post(
+        "https://api.resend.com/emails",
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        json={
+            "from": get_default_sender(),
+            "to": [to_email],
+            "subject": subject,
+            "html": html_content,
+            "text": text_content,
+        },
+        timeout=10,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Resend API {resp.status_code}: {resp.text[:200]}")
+
+
+def _send_via_webhook(webhook_url, secret, to_email, subject, html_content, text_content):
+    payload = {
+        "to": to_email,
+        "subject": subject,
+        "html": html_content,
+        "text": text_content,
+    }
+    if secret:
+        payload["secret"] = secret
+    resp = requests.post(webhook_url, json=payload, timeout=15)
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Email webhook {resp.status_code}: {resp.text[:200]}")
+
+
+def _send_via_smtp(to_email, subject, html_content, text_content):
+    cfg = current_app.config
+    server_host = cfg.get("MAIL_SERVER")
+    server_port = int(cfg.get("MAIL_PORT") or 587)
+    username = cfg.get("MAIL_USERNAME") or ""
+    password = cfg.get("MAIL_PASSWORD") or ""
+    use_tls = cfg.get("MAIL_USE_TLS", True)
+    use_ssl = cfg.get("MAIL_USE_SSL", False)
+
+    mime_msg = MIMEMultipart("alternative")
+    mime_msg["Subject"] = subject
+    mime_msg["From"] = get_default_sender()
+    mime_msg["To"] = to_email
+    mime_msg.attach(MIMEText(text_content, "plain", "utf-8"))
+    mime_msg.attach(MIMEText(html_content, "html", "utf-8"))
+
+    if use_ssl:
+        server = smtplib.SMTP_SSL(server_host, server_port, timeout=10)
+    else:
+        server = smtplib.SMTP(server_host, server_port, timeout=10)
+        if use_tls:
+            server.starttls()
+
+    if username and password:
+        server.login(username, password)
+
+    server.send_message(mime_msg)
+    server.quit()
+
+
 def send_otp_email(to_email, otp, user_name=None, purpose="password_reset"):
-    """Sends an OTP email to the recipient.
+    """Sends an OTP email to the recipient via HTTPS API (Brevo/Resend/Webhook) or SMTP.
     Returns (success: bool, info_or_error: str)
     """
     to_email = (to_email or "").strip().lower()
@@ -144,53 +247,41 @@ def send_otp_email(to_email, otp, user_name=None, purpose="password_reset"):
         return False, "Recipient email address is required."
 
     copy = _OTP_COPY.get(purpose, _OTP_COPY["password_reset"])
-    sender = get_default_sender()
     subject = copy["subject"]
-
     html_content = build_otp_email_html(otp, user_name, purpose=purpose)
     text_content = build_otp_email_text(otp, user_name, purpose=purpose)
 
-    # Check if SMTP is configured
-    if not is_smtp_configured():
-        msg = f"[DEV / SMTP NOT CONFIGURED] OTP for {to_email}: {otp}"
+    if not is_email_configured():
+        msg = f"[DEV / EMAIL NOT CONFIGURED] OTP for {to_email}: {otp}"
         log.info(msg)
         print(f"\n========================================\n{msg}\n========================================\n")
-        return False, "SMTP is not configured on the server. The OTP has been logged to server console for local testing."
+        return False, "Email is not configured on the server. The OTP has been logged to server console for local testing."
 
-    server_host = current_app.config.get("MAIL_SERVER")
-    server_port = int(current_app.config.get("MAIL_PORT") or 587)
-    username = current_app.config.get("MAIL_USERNAME") or ""
-    password = current_app.config.get("MAIL_PASSWORD") or ""
-    use_tls = current_app.config.get("MAIL_USE_TLS", True)
-    use_ssl = current_app.config.get("MAIL_USE_SSL", False)
-
-    mime_msg = MIMEMultipart("alternative")
-    mime_msg["Subject"] = subject
-    mime_msg["From"] = sender
-    mime_msg["To"] = to_email
-
-    mime_msg.attach(MIMEText(text_content, "plain", "utf-8"))
-    mime_msg.attach(MIMEText(html_content, "html", "utf-8"))
+    cfg = current_app.config
+    brevo_key = (cfg.get("BREVO_API_KEY") or "").strip()
+    resend_key = (cfg.get("RESEND_API_KEY") or "").strip()
+    webhook_url = (cfg.get("EMAIL_WEBHOOK_URL") or "").strip()
+    webhook_secret = (cfg.get("EMAIL_WEBHOOK_SECRET") or "").strip()
 
     try:
-        if use_ssl:
-            server = smtplib.SMTP_SSL(server_host, server_port, timeout=10)
+        if brevo_key:
+            _send_via_brevo(brevo_key, to_email, subject, html_content, text_content)
+        elif resend_key:
+            _send_via_resend(resend_key, to_email, subject, html_content, text_content)
+        elif webhook_url:
+            _send_via_webhook(webhook_url, webhook_secret, to_email, subject, html_content, text_content)
         else:
-            server = smtplib.SMTP(server_host, server_port, timeout=10)
-            if use_tls:
-                server.starttls()
+            _send_via_smtp(to_email, subject, html_content, text_content)
 
-        if username and password:
-            server.login(username, password)
-
-        server.send_message(mime_msg)
-        server.quit()
         log.info("Successfully sent OTP email to %s", to_email)
         return True, "Email sent successfully."
     except Exception as exc:
         err_msg = f"Failed to send email to {to_email}: {exc}"
         log.error(err_msg)
-        # Even if sending failed, log the OTP so legitimate testing isn't blocked
-        log.warning("[FALLBACK OTP LOG] OTP for %s is %s", to_email, otp)
-        print(f"\n========================================\n[SMTP ERROR] {err_msg}\nOTP for {to_email}: {otp}\n========================================\n")
+        if not brevo_key and not resend_key and not webhook_url and isinstance(exc, (TimeoutError, OSError)):
+            log.error(
+                "SMTP connection failed (%s). Note: Render Free Tier blocks outbound SMTP ports 25/465/587; "
+                "configure BREVO_API_KEY, RESEND_API_KEY, or EMAIL_WEBHOOK_URL (HTTPS port 443) instead.",
+                exc,
+            )
         return False, err_msg

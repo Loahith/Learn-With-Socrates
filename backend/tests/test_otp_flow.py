@@ -14,6 +14,9 @@ from app.db import col, one
 
 app = create_app()
 app.config["MAIL_SERVER"] = ""
+app.config["BREVO_API_KEY"] = ""
+app.config["RESEND_API_KEY"] = ""
+app.config["EMAIL_WEBHOOK_URL"] = ""
 client = app.test_client()
 
 
@@ -145,15 +148,30 @@ def run_tests():
     finally:
         app.debug = prev_debug
 
-    # 13. Cleanup test data
+    # 13. Mocked Brevo HTTPS API email delivery check
+    from unittest.mock import patch, MagicMock
+    app.config["BREVO_API_KEY"] = "xkeysib-test-mock-key"
+    try:
+        with patch("app.services.email.requests.post") as mock_post:
+            mock_post.return_value = MagicMock(status_code=201, text='{"messageId":"123"}')
+            brevo_res = client.post("/api/auth/forgot-password", json={"email": test_email})
+            assert brevo_res.status_code == 200, f"Expected 200 with Brevo mock, got {brevo_res.status_code}: {brevo_res.json}"
+            assert brevo_res.json.get("email_sent") is True
+            assert "dev_otp" not in brevo_res.json
+            assert mock_post.called and "api.brevo.com" in mock_post.call_args[0][0]
+            print("✓ Test 13: HTTPS Brevo API email delivery verified (port 443, no dev_otp)")
+    finally:
+        app.config["BREVO_API_KEY"] = ""
+
+    # 14. Cleanup test data
     col("users").delete_one({"email": test_email})
     col("registration_otps").delete_many({"email": test_email})
     col("password_reset_otps").delete_many({"email": test_email})
     col("password_reset_tokens").delete_many({"user_id": otp_doc["user_id"]})
-    print(f"✓ Test 13: Cleaned up test data for {test_email}")
+    print(f"✓ Test 14: Cleaned up test data for {test_email}")
 
     print("========================================")
-    print("ALL 13 TESTS PASSED SUCCESSFULLY!")
+    print("ALL 14 TESTS PASSED SUCCESSFULLY!")
     print("========================================")
 
 

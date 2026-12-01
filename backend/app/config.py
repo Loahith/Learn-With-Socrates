@@ -26,7 +26,12 @@ class Config:
 
     TESSERACT_CMD = os.getenv("TESSERACT_CMD", "")
 
-    # Email / SMTP Configuration
+    # Email / SMTP & HTTP API Configuration
+    BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
+    RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
+    EMAIL_WEBHOOK_URL = os.getenv("EMAIL_WEBHOOK_URL", "")
+    EMAIL_WEBHOOK_SECRET = os.getenv("EMAIL_WEBHOOK_SECRET", "")
+
     MAIL_SERVER = os.getenv("SMTP_SERVER") or os.getenv("MAIL_SERVER", "")
     MAIL_PORT = int(os.getenv("SMTP_PORT") or os.getenv("MAIL_PORT", "587"))
     MAIL_USERNAME = os.getenv("SMTP_USER") or os.getenv("MAIL_USERNAME", "")
