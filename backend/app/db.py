@@ -77,6 +77,10 @@ def ensure_indexes():
     idx = [
         ("users", [("email", 1)], U),
         ("password_reset_tokens", [("token_hash", 1)], U),
+        ("password_reset_otps", [("email", 1)], {}),
+        ("password_reset_otps", [("expires_at", 1)], {"expireAfterSeconds": 0}),
+        ("registration_otps", [("email", 1)], {}),
+        ("registration_otps", [("expires_at", 1)], {"expireAfterSeconds": 0}),
         ("revoked_tokens", [("jti", 1)], U),
         ("revoked_tokens", [("expires_at", 1)], {"expireAfterSeconds": 0}),  # auto-clean
         ("subjects", [("user_id", 1), ("name", 1)], U),

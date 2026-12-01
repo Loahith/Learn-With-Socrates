@@ -25,3 +25,12 @@ class Config:
     GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
     TESSERACT_CMD = os.getenv("TESSERACT_CMD", "")
+
+    # Email / SMTP Configuration
+    MAIL_SERVER = os.getenv("SMTP_SERVER") or os.getenv("MAIL_SERVER", "")
+    MAIL_PORT = int(os.getenv("SMTP_PORT") or os.getenv("MAIL_PORT", "587"))
+    MAIL_USERNAME = os.getenv("SMTP_USER") or os.getenv("MAIL_USERNAME", "")
+    MAIL_PASSWORD = os.getenv("SMTP_PASS") or os.getenv("MAIL_PASSWORD", "")
+    MAIL_USE_TLS = os.getenv("SMTP_USE_TLS", os.getenv("MAIL_USE_TLS", "true")).lower() in ("true", "1", "yes")
+    MAIL_USE_SSL = os.getenv("SMTP_USE_SSL", os.getenv("MAIL_USE_SSL", "false")).lower() in ("true", "1", "yes")
+    MAIL_DEFAULT_SENDER = os.getenv("MAIL_DEFAULT_SENDER") or os.getenv("MAIL_FROM", "")

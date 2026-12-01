@@ -1,0 +1,196 @@
+"""Email service for Learn with Socrates.
+Supports SMTP with STARTTLS and SSL (e.g. Gmail, Outlook, Amazon SES, Brevo, custom SMTP).
+Gracefully falls back to console logging when SMTP credentials are not configured.
+"""
+import logging
+import smtplib
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from flask import current_app
+
+log = logging.getLogger("learn_with_socrates.email")
+
+
+def is_smtp_configured():
+    server = current_app.config.get("MAIL_SERVER") or ""
+    return bool(server.strip())
+
+
+def get_default_sender():
+    sender = current_app.config.get("MAIL_DEFAULT_SENDER") or ""
+    if sender.strip():
+        return sender.strip()
+    user = current_app.config.get("MAIL_USERNAME") or ""
+    if user.strip():
+        return f"Learn with Socrates <{user.strip()}>"
+    return "Learn with Socrates <no-reply@learnwithsocrates.com>"
+
+
+_OTP_COPY = {
+    "password_reset": {
+        "subject": "Your Password Reset Code - Learn with Socrates",
+        "title": "Password Reset OTP",
+        "subtitle": "Password Reset Request",
+        "intro": "We received a request to reset the password for your <strong>Learn with Socrates</strong> account. Use the One-Time Password (OTP) below to proceed:",
+        "text_intro": "We received a request to reset your password for Learn with Socrates.",
+        "instruction": "Enter this 6-digit code on the reset password screen along with your new password.",
+        "disclaimer": "If you did not request this password reset, please ignore this email or change your password if you suspect unauthorized access. Your account remains secure.",
+        "text_disclaimer": "If you did not request this reset, please ignore this email.",
+    },
+    "register": {
+        "subject": "Verify Your Email Address - Learn with Socrates",
+        "title": "Email Verification OTP",
+        "subtitle": "Email Verification",
+        "intro": "Welcome to <strong>Learn with Socrates</strong>! Use the One-Time Password (OTP) below to verify your email address and complete your registration:",
+        "text_intro": "Welcome to Learn with Socrates! Please verify your email address to complete your registration.",
+        "instruction": "Enter this 6-digit code on the registration screen to activate your account.",
+        "disclaimer": "If you did not attempt to create an account with Learn with Socrates, you can safely ignore this email.",
+        "text_disclaimer": "If you did not attempt to create an account, please ignore this email.",
+    },
+}
+
+
+def build_otp_email_html(otp, user_name=None, purpose="password_reset"):
+    copy = _OTP_COPY.get(purpose, _OTP_COPY["password_reset"])
+    greeting = f"Hello {user_name}," if user_name else "Hello,"
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{copy['title']}</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f4f6f8; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #2d3748;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f4f6f8; padding: 40px 16px;">
+    <tr>
+      <td align="center">
+        <table width="100%" max-width="520" cellpadding="0" cellspacing="0" style="max-width: 520px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06); border: 1px solid #e2e8f0;">
+          <!-- Header -->
+          <tr>
+            <td style="background-color: #1b4332; padding: 28px 32px; text-align: center;">
+              <h1 style="margin: 0; color: #ffffff; font-size: 22px; font-weight: 700; letter-spacing: -0.3px;">Learn with Socrates</h1>
+              <p style="margin: 6px 0 0; color: #95d5b2; font-size: 13px;">{copy['subtitle']}</p>
+            </td>
+          </tr>
+
+          <!-- Body -->
+          <tr>
+            <td style="padding: 36px 32px;">
+              <p style="margin: 0 0 16px; font-size: 16px; font-weight: 600; color: #1a202c;">{greeting}</p>
+              <p style="margin: 0 0 24px; font-size: 14px; line-height: 1.6; color: #4a5568;">
+                {copy['intro']}
+              </p>
+
+              <!-- OTP Box -->
+              <div style="background-color: #f0fdf4; border: 2px dashed #86efac; border-radius: 12px; padding: 20px; text-align: center; margin: 28px 0;">
+                <span style="font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 1.5px; color: #166534; display: block; margin-bottom: 8px;">Your Verification Code</span>
+                <span style="font-family: 'Courier New', Courier, monospace; font-size: 36px; font-weight: 800; letter-spacing: 10px; color: #1b4332; display: inline-block;">{otp}</span>
+                <span style="font-size: 12px; color: #15803d; display: block; margin-top: 8px;">⏱ Valid for 10 minutes</span>
+              </div>
+
+              <p style="margin: 0 0 16px; font-size: 13px; line-height: 1.5; color: #718096;">
+                {copy['instruction']}
+              </p>
+              <p style="margin: 0; font-size: 12px; line-height: 1.5; color: #a0aec0;">
+                {copy['disclaimer']}
+              </p>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="background-color: #f8fafc; border-top: 1px solid #edf2f7; padding: 20px 32px; text-align: center;">
+              <p style="margin: 0; font-size: 12px; color: #718096;">
+                Learn with Socrates &bull; Learn Smarter. Think Deeper.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+"""
+
+
+def build_otp_email_text(otp, user_name=None, purpose="password_reset"):
+    copy = _OTP_COPY.get(purpose, _OTP_COPY["password_reset"])
+    greeting = f"Hello {user_name}," if user_name else "Hello,"
+    return f"""{greeting}
+
+{copy['text_intro']}
+
+Your One-Time Password (OTP) verification code is:
+
+    {otp}
+
+This code is valid for 10 minutes.
+
+{copy['text_disclaimer']}
+
+--
+Learn with Socrates
+Learn Smarter. Think Deeper.
+"""
+
+
+def send_otp_email(to_email, otp, user_name=None, purpose="password_reset"):
+    """Sends an OTP email to the recipient.
+    Returns (success: bool, info_or_error: str)
+    """
+    to_email = (to_email or "").strip().lower()
+    if not to_email:
+        return False, "Recipient email address is required."
+
+    copy = _OTP_COPY.get(purpose, _OTP_COPY["password_reset"])
+    sender = get_default_sender()
+    subject = copy["subject"]
+
+    html_content = build_otp_email_html(otp, user_name, purpose=purpose)
+    text_content = build_otp_email_text(otp, user_name, purpose=purpose)
+
+    # Check if SMTP is configured
+    if not is_smtp_configured():
+        msg = f"[DEV / SMTP NOT CONFIGURED] OTP for {to_email}: {otp}"
+        log.info(msg)
+        print(f"\n========================================\n{msg}\n========================================\n")
+        return False, "SMTP is not configured on the server. The OTP has been logged to server console for local testing."
+
+    server_host = current_app.config.get("MAIL_SERVER")
+    server_port = int(current_app.config.get("MAIL_PORT") or 587)
+    username = current_app.config.get("MAIL_USERNAME") or ""
+    password = current_app.config.get("MAIL_PASSWORD") or ""
+    use_tls = current_app.config.get("MAIL_USE_TLS", True)
+    use_ssl = current_app.config.get("MAIL_USE_SSL", False)
+
+    mime_msg = MIMEMultipart("alternative")
+    mime_msg["Subject"] = subject
+    mime_msg["From"] = sender
+    mime_msg["To"] = to_email
+
+    mime_msg.attach(MIMEText(text_content, "plain", "utf-8"))
+    mime_msg.attach(MIMEText(html_content, "html", "utf-8"))
+
+    try:
+        if use_ssl:
+            server = smtplib.SMTP_SSL(server_host, server_port, timeout=10)
+        else:
+            server = smtplib.SMTP(server_host, server_port, timeout=10)
+            if use_tls:
+                server.starttls()
+
+        if username and password:
+            server.login(username, password)
+
+        server.send_message(mime_msg)
+        server.quit()
+        log.info("Successfully sent OTP email to %s", to_email)
+        return True, "Email sent successfully."
+    except Exception as exc:
+        err_msg = f"Failed to send email to {to_email}: {exc}"
+        log.error(err_msg)
+        # Even if sending failed, log the OTP so legitimate testing isn't blocked
+        log.warning("[FALLBACK OTP LOG] OTP for %s is %s", to_email, otp)
+        print(f"\n========================================\n[SMTP ERROR] {err_msg}\nOTP for {to_email}: {otp}\n========================================\n")
+        return False, err_msg
